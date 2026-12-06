@@ -176,6 +176,7 @@ def render_page(request: Request, book_ids: list[int], *, title: str, view: str,
             "likes_count": len(state["likes"]),
             "dislikes_count": len(state["dislikes"]),
             "chat_history": state.get("chat", {}).get("history", []),
+            "chat_searched": state.get("chat", {}).get("searched", False),
         },
     )
 
@@ -242,7 +243,32 @@ async def chat(request: Request, message: Annotated[str, Form()], scope: Annotat
     if scope not in {"catalog", "recommendations"}:
         raise HTTPException(status_code=400, detail="Недопустимая область поиска.")
     state = user_state(request)
-    return process_message(message, scope, state, books, recommender, FILTER_OPTIONS, search_books, apply_feedback)
+    result = process_message(message, scope, state, books, recommender, FILTER_OPTIONS, search_books, apply_feedback)
+    chat_state = state.get("chat", {})
+    if result.get("reset_chat"):
+        chat_state["searched"] = False
+    if result.get("search_requested"):
+        chat_state["searched"] = True
+    result["refresh"] = bool(result.get("reset_chat") or result.get("submit"))
+    return result
+
+
+@app.get("/chat", response_class=HTMLResponse)
+async def chat_page(request: Request) -> HTMLResponse:
+    state = user_state(request)
+    chat_state = state.get("chat", {})
+    book_ids = books["id"].astype(int).tolist()
+    scores = {}
+    if chat_state.get("searched"):
+        book_ids, _ = search_books(chat_state["filters"])
+    if state["likes"] or state["dislikes"]:
+        now = time.time()
+        scores = {
+            book_id: float(recommender.relevance_breakdown(book_id, state["likes"], state["dislikes"], now)["score"])
+            for book_id in book_ids
+        }
+        book_ids.sort(key=lambda book_id: scores[book_id], reverse=True)
+    return render_page(request, book_ids, title="Все книги", view="chat", state=state, scores=scores)
 
 
 def apply_feedback(state: dict, book_id: int, action: str) -> None:

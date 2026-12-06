@@ -101,13 +101,16 @@ def process_message(message, scope, state, books, recommender, options, search_b
     text = message.lower().replace("ё", "е")
     normalized = normalize(message)
     found = find_books(message, books)
-    reply, submit = FALLBACK, False
+    reply, submit, search_requested, reset_chat = FALLBACK, False, False, False
     old_filters = chat["filters"].copy()
     undo = contains(text, ("отмени", "вернись на шаг", "верни предыдущее", "восстанови предыдущее", "откати", "удали последнюю реакцию"))
     if undo:
         if chat["actions"]:
             action = chat["actions"][-1]
-            if action["type"] == "reaction" and state[action["current"]].get(action["book_id"]) != action["current_timestamp"]:
+            if action["type"] == "reaction" and (
+                (action["current"] and state[action["current"]].get(action["book_id"]) != action["current_timestamp"])
+                or (not action["current"] and (action["book_id"] in state["likes"] or action["book_id"] in state["dislikes"]))
+            ):
                 reply = "Реакция была изменена после действия в чате; автоматически отменить его нельзя."
                 chat["history"].extend([{"role": "user", "text": message}, {"role": "assistant", "text": reply}])
                 return {"reply": reply, "submit": False, "filters": chat["filters"]}
@@ -123,10 +126,11 @@ def process_message(message, scope, state, books, recommender, options, search_b
             reply, submit = "Последнее действие чата отменено.", True
         else:
             reply = "В чате нет действий для отмены."
-    elif contains(text, ("очисти историю команд", "начни диалог заново")):
+    elif contains(text, ("очисти чат", "очистить чат", "начни диалог заново", "начать диалог заново", "очисти историю команд", "очистить историю команд")):
         chat["history"].clear()
         chat["actions"].clear()
-        reply = "История диалога и команд очищена; фильтры и реакции сохранены."
+        chat["filters"] = {field: "" for field in FIELDS}
+        reply, reset_chat = "Диалог и фильтры очищены; лайки и дизлайки сохранены.", True
     elif contains(text, ("купи", "закажи", "оплати", "скачай", "доставь", "напиши сочинение", "напиши рассказ", "напиши рецензию", "перескажи", "переведи текст", "личное мнение", "реши задачу")):
         pass
     elif contains(text, ("сравни", "сопоставь", "отличаются", "различие между", "отличие между", "сходство между", "общего между", "похожи", "степень сходства", "признакам различаются")) and not contains(text, ("похожие на", "похожую на", "похожих на")):
@@ -137,6 +141,18 @@ def process_message(message, scope, state, books, recommender, options, search_b
             fields = ("Автор", "Раздел", "Подраздел", "Подподраздел", "Год публикации", "Кол-во страниц (объём)", "Возрастное ограничение", "Часть цикла", "Перевод")
             details = "; ".join(f"{field}: {first[field]} / {second[field]}" for field in fields)
             reply = f"«{found[0]['title']}» / «{found[1]['title']}»: {details}. Сходство: {recommender.similarity(found[0]['id'], found[1]['id']):.3f}."
+    elif contains(text, ("убери лайк", "убери дизлайк", "сними лайк", "сними дизлайк", "удали лайк", "удали дизлайк")):
+        if len(found) != 1:
+            reply = "Укажите точное название одной книги из каталога."
+        else:
+            book_id = found[0]["id"]
+            previous = "dislikes" if "дизлайк" in text else "likes"
+            if book_id not in state[previous]:
+                reply = f"Для книги «{found[0]['title']}» указанная реакция не установлена."
+            else:
+                timestamp = state[previous].pop(book_id)
+                chat["actions"].append({"type": "reaction", "book_id": book_id, "previous": previous, "timestamp": timestamp, "current": None, "current_timestamp": None})
+                reply, submit = f"Реакция на книгу «{found[0]['title']}» удалена.", True
     elif contains(text, ("поставь лайк", "поставь дизлайк", "мне нравится", "мне не нравится", "отметь как понрав", "отметь как непонрав", "больше не показывай")):
         if len(found) != 1:
             reply = "Укажите точное название одной книги из каталога."
@@ -144,7 +160,8 @@ def process_message(message, scope, state, books, recommender, options, search_b
             book_id = found[0]["id"]
             previous = "likes" if book_id in state["likes"] else "dislikes" if book_id in state["dislikes"] else None
             timestamp = state[previous][book_id] if previous else None
-            action = "dislike" if contains(text, ("дизлайк", "не нравится", "непонрав", "больше не показывай")) else "like"
+            negative = contains(text, ("дизлайк", "непонрав", "больше не показывай")) or re.search(r"\bне\s+нравится\b", text)
+            action = "dislike" if negative else "like"
             apply_feedback(state, book_id, action)
             current = f"{action}s"
             chat["actions"].append({"type": "reaction", "book_id": book_id, "previous": previous, "timestamp": timestamp, "current": current, "current_timestamp": state[current][book_id]})
@@ -165,7 +182,7 @@ def process_message(message, scope, state, books, recommender, options, search_b
             reply = "В каталоге есть художественная, научная и образовательная литература; уточните интересующую категорию."
     elif contains(text, ("что умеет", "какие функции", "какие возможности", "можно ли", "могу ли", "что я могу", "есть ли возможность", "как пользоваться", "как воспользоваться", "как работает приложение")):
         reply = "Приложение ищет книги по названию, автору и признакам, учитывает лайки и дизлайки, формирует рекомендации и сравнивает книги. В чате можно изменить фильтры и реакции и отменить последнее действие чата."
-    elif contains(text, ("сбрось фильтр", "сними фильтр", "отключи фильтр", "сними ограничение")):
+    elif contains(text, ("сбрось фильтр", "сбрось все фильтры", "сними фильтр", "отключи фильтр", "сними ограничение")):
         targets = {"возраст": ("age",), "год": ("year_from", "year_to"), "страниц": ("pages_from", "pages_to"), "жанр": ("subsubsection",), "раздел": ("section", "subsection", "subsubsection"), "перевод": ("translation",), "цикл": ("cycle",), "автор": ("query",), "названи": ("query",)}
         selected = [field for word, fields in targets.items() if word in text for field in fields]
         if not selected and not contains(text, ("все", "фильтры", "ограничения")):
@@ -191,11 +208,12 @@ def process_message(message, scope, state, books, recommender, options, search_b
                 chat["filters"] = new_filters
                 if new_filters != old_filters:
                     chat["actions"].append({"type": "filters", "previous": old_filters})
-                if scope == "recommendations" and not state["likes"]:
-                    reply = "Фильтры применены. Поставьте хотя бы один лайк, чтобы получить рекомендации."
+                if scope == "recommendations" and (state["likes"] or state["dislikes"]):
+                    reply = "Показываю книги с учётом фильтров в порядке рекомендаций."
                 else:
-                    reply = "Показываю книги с учётом фильтров" + (" в порядке рекомендаций." if scope == "recommendations" else ".")
+                    reply = "Показываю книги с учётом фильтров в порядке каталога."
                 submit = True
+                search_requested = True
     chat["history"].extend([{"role": "user", "text": message}, {"role": "assistant", "text": reply}])
     chat["history"] = chat["history"][-100:]
-    return {"reply": reply, "submit": submit, "filters": chat["filters"]}
+    return {"reply": reply, "submit": submit, "filters": chat["filters"], "search_requested": search_requested, "reset_chat": reset_chat}

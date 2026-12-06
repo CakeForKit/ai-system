@@ -116,9 +116,6 @@ dd { margin: 0; color: #554640; font-size: .84rem; }
 }
 
 [hidden] { display: none !important; }
-.search-tabs { display: flex; gap: 8px; margin: 0 0 18px; }
-.search-tabs .tab { color: #765343; background: #f2e3d6; box-shadow: none; }
-.search-tabs .tab.active { color: #fffaf6; background: #a8644f; }
 .chat-messages { display: grid; gap: 8px; max-height: 330px; overflow-y: auto; margin-bottom: 14px; }
 .chat-message { width: fit-content; max-width: 90%; margin: 0; padding: 10px 13px; border-radius: 12px; background: #f3e7da; overflow-wrap: anywhere; }
 .chat-message.user { justify-self: end; background: #e4eddf; }

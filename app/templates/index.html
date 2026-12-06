@@ -12,16 +12,14 @@
     <nav>
       <a href="/">Каталог</a>
       <a href="/recommendations">Рекомендации</a>
+      <a href="/chat">Чат</a>
     </nav>
   </header>
 
   <main>
     <section class="search-panel">
+      {% if view != 'chat' %}
       <h1>Поиск книг</h1>
-      <div class="search-tabs" role="group" aria-label="Способ поиска">
-        <button type="button" class="tab active" data-tab="search" aria-pressed="true">Поиск</button>
-        <button type="button" class="tab" data-tab="chat" aria-pressed="false">Чат</button>
-      </div>
       <form action="/search" method="post" class="filters" id="search-form">
         <input type="hidden" name="scope" value="{{ view }}">
         <label>Название или автор<input name="query" value="{{ filters.get('query', '') }}" maxlength="100"></label>
@@ -49,7 +47,9 @@
         </label>
         <button type="submit">Найти</button>
       </form>
-      <div id="chat-panel" hidden>
+      {% else %}
+      <h1>Чат</h1>
+      <div id="chat-panel">
         <div class="chat-messages" id="chat-messages" aria-live="polite">
           {% for item in chat_history %}<p class="chat-message {{ item.role }}"><strong>{{ 'Вы' if item.role == 'user' else 'Помощник' }}:</strong> {{ item.text }}</p>{% endfor %}
         </div>
@@ -58,6 +58,7 @@
           <div class="chat-input-row"><input id="chat-input" name="message" maxlength="500" required placeholder="Например: подбери детективы не больше 300 страниц"><button type="submit">Отправить</button></div>
         </form>
       </div>
+      {% endif %}
       {% if errors %}<ul class="errors">{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>{% endif %}
     </section>
 
@@ -79,9 +80,9 @@
             </dl>
             {% if book.score is not none %}<p class="score">Релевантность: {{ '%.3f'|format(book.score) }}</p>{% endif %}
             <div class="actions">
-              {% if view == 'recommendations' and book.score is not none %}<button class="explain" type="button" data-explain-book="{{ book.id }}">Почему рекомендовано?</button>{% endif %}
-              <form action="/feedback/{{ book.id }}" method="post"><input type="hidden" name="action" value="like"><input type="hidden" name="return_to" value="{% if view == 'recommendations' %}/recommendations{% else %}/{% endif %}"><button class="like" type="submit"><span class="reaction-icon" aria-hidden="true">♥</span>Нравится</button></form>
-              <form action="/feedback/{{ book.id }}" method="post"><input type="hidden" name="action" value="dislike"><input type="hidden" name="return_to" value="{% if view == 'recommendations' %}/recommendations{% else %}/{% endif %}"><button class="dislike" type="submit"><span class="reaction-icon" aria-hidden="true">×</span>Не нравится</button></form>
+              {% if view in ('recommendations', 'chat') and book.score is not none and likes_count and not book.reaction %}<button class="explain" type="button" data-explain-book="{{ book.id }}">Почему рекомендовано?</button>{% endif %}
+              <form action="/feedback/{{ book.id }}" method="post"><input type="hidden" name="action" value="like"><input type="hidden" name="return_to" value="{% if view == 'recommendations' %}/recommendations{% elif view == 'chat' %}/chat{% else %}/{% endif %}"><button class="like" type="submit"><span class="reaction-icon" aria-hidden="true">♥</span>Нравится</button></form>
+              <form action="/feedback/{{ book.id }}" method="post"><input type="hidden" name="action" value="dislike"><input type="hidden" name="return_to" value="{% if view == 'recommendations' %}/recommendations{% elif view == 'chat' %}/chat{% else %}/{% endif %}"><button class="dislike" type="submit"><span class="reaction-icon" aria-hidden="true">×</span>Не нравится</button></form>
               {% if book.reaction %}<span class="reaction">Ваш выбор: {{ 'лайк' if book.reaction == 'like' else 'дизлайк' }}</span>{% endif %}
             </div>
           </article>
@@ -95,24 +96,8 @@
     <div id="explanation-content"></div>
   </dialog>
   <script>
-    const searchForm = document.getElementById("search-form");
-    const chatPanel = document.getElementById("chat-panel");
     const chatMessages = document.getElementById("chat-messages");
-    function selectTab(tab) {
-      searchForm.hidden = tab === "chat";
-      chatPanel.hidden = tab !== "chat";
-      searchForm.style.display = tab === "chat" ? "none" : "grid";
-      chatPanel.style.display = tab === "chat" ? "block" : "none";
-      document.querySelectorAll("[data-tab]").forEach(button => {
-        const active = button.dataset.tab === tab;
-        button.classList.toggle("active", active);
-        button.setAttribute("aria-pressed", String(active));
-      });
-      sessionStorage.setItem("book-search-tab", tab);
-      chatMessages.scrollTop = chatMessages.scrollHeight;
-    }
-    document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => selectTab(button.dataset.tab)));
-    selectTab(sessionStorage.getItem("book-search-tab") === "chat" ? "chat" : "search");
+    if (chatMessages) chatMessages.scrollTop = chatMessages.scrollHeight;
     function addMessage(role, text) {
       const paragraph = document.createElement("p");
       paragraph.className = `chat-message ${role}`;
@@ -122,7 +107,7 @@
       chatMessages.append(paragraph);
       chatMessages.scrollTop = chatMessages.scrollHeight;
     }
-    document.getElementById("chat-form").addEventListener("submit", async event => {
+    document.getElementById("chat-form")?.addEventListener("submit", async event => {
       event.preventDefault();
       const input = document.getElementById("chat-input");
       const button = event.currentTarget.querySelector("button");
@@ -132,15 +117,12 @@
       input.value = "";
       button.disabled = true;
       try {
-        const body = new URLSearchParams({message, scope: searchForm.elements.scope.value});
+        const body = new URLSearchParams({message, scope: "recommendations"});
         const response = await fetch("/chat", {method: "POST", body});
         if (!response.ok) throw new Error("Не удалось обработать вопрос.");
         const data = await response.json();
         addMessage("assistant", data.reply);
-        if (data.submit) {
-          for (const [key, value] of Object.entries(data.filters)) searchForm.elements[key].value = value;
-          searchForm.requestSubmit();
-        }
+        if (data.refresh) window.location.reload();
       } catch (error) { addMessage("assistant", error.message); }
       finally { button.disabled = false; }
     });
