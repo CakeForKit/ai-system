@@ -17,6 +17,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.recommender import ContentRecommender, prepare_books, to_public_books
+from app.chat import process_message
 
 
 # ----------------------- Параметры модели PCv3 -----------------------
@@ -89,6 +90,7 @@ def selected_options(column: str) -> list[str]:
 FILTER_OPTIONS = {
     "sections": selected_options("Раздел"),
     "subsections": selected_options("Подраздел"),
+    "subsubsections": [value for value in selected_options("Подподраздел") if value != "—"],
     "cycle": ["да", "нет"],
     "translation": ["да", "нет"],
     "ages": sorted(int(value) for value in books["_age"].unique()),
@@ -122,7 +124,7 @@ def search_books(filters: dict[str, str]) -> tuple[list[int], list[str]]:
         errors.append("Нижняя граница года не может быть больше верхней.")
     if pages_from is not None and pages_to is not None and pages_from > pages_to:
         errors.append("Нижняя граница количества страниц не может быть больше верхней.")
-    for field, options in (("section", FILTER_OPTIONS["sections"]), ("subsection", FILTER_OPTIONS["subsections"]), ("cycle", FILTER_OPTIONS["cycle"]), ("translation", FILTER_OPTIONS["translation"])):
+    for field, options in (("section", FILTER_OPTIONS["sections"]), ("subsection", FILTER_OPTIONS["subsections"]), ("subsubsection", FILTER_OPTIONS["subsubsections"]), ("cycle", FILTER_OPTIONS["cycle"]), ("translation", FILTER_OPTIONS["translation"])):
         if filters[field] and filters[field] not in options:
             errors.append(f"Недопустимое значение фильтра «{field}».")
 
@@ -147,6 +149,8 @@ def search_books(filters: dict[str, str]) -> tuple[list[int], list[str]]:
         result = result[result["Раздел"] == filters["section"]]
     if filters["subsection"]:
         result = result[result["Подраздел"] == filters["subsection"]]
+    if filters["subsubsection"]:
+        result = result[result["Подподраздел"] == filters["subsubsection"]]
     if filters["cycle"]:
         result = result[result["Часть цикла"] == filters["cycle"]]
     if filters["translation"]:
@@ -171,6 +175,7 @@ def render_page(request: Request, book_ids: list[int], *, title: str, view: str,
             "options": FILTER_OPTIONS,
             "likes_count": len(state["likes"]),
             "dislikes_count": len(state["dislikes"]),
+            "chat_history": state.get("chat", {}).get("history", []),
         },
     )
 
@@ -192,12 +197,13 @@ async def search(
     age: Annotated[str, Form()] = "",
     section: Annotated[str, Form()] = "",
     subsection: Annotated[str, Form()] = "",
+    subsubsection: Annotated[str, Form()] = "",
     cycle: Annotated[str, Form()] = "",
     translation: Annotated[str, Form()] = "",
     scope: Annotated[str, Form()] = "catalog",
 ) -> HTMLResponse:
     filters = locals().copy()
-    filters = {key: filters[key] for key in ("query", "year_from", "year_to", "pages_from", "pages_to", "age", "section", "subsection", "cycle", "translation")}
+    filters = {key: filters[key] for key in ("query", "year_from", "year_to", "pages_from", "pages_to", "age", "section", "subsection", "subsubsection", "cycle", "translation")}
     state = user_state(request)
     book_ids, errors = search_books(filters)
     if scope not in {"catalog", "recommendations"}:
@@ -231,6 +237,20 @@ async def search(
     )
 
 
+@app.post("/chat")
+async def chat(request: Request, message: Annotated[str, Form()], scope: Annotated[str, Form()] = "catalog") -> dict:
+    if scope not in {"catalog", "recommendations"}:
+        raise HTTPException(status_code=400, detail="Недопустимая область поиска.")
+    state = user_state(request)
+    return process_message(message, scope, state, books, recommender, FILTER_OPTIONS, search_books, apply_feedback)
+
+
+def apply_feedback(state: dict, book_id: int, action: str) -> None:
+    state["likes"].pop(book_id, None)
+    state["dislikes"].pop(book_id, None)
+    state[f"{action}s"][book_id] = time.time()
+
+
 @app.post("/feedback/{book_id}")
 async def feedback(request: Request, book_id: int, action: Annotated[str, Form()], return_to: Annotated[str, Form()] = "/") -> RedirectResponse:
     if book_id not in set(books["id"]):
@@ -238,9 +258,7 @@ async def feedback(request: Request, book_id: int, action: Annotated[str, Form()
     if action not in {"like", "dislike"}:
         return RedirectResponse(return_to, status_code=303)
     state = user_state(request)
-    state["likes"].pop(book_id, None)
-    state["dislikes"].pop(book_id, None)
-    state[f"{action}s"][book_id] = time.time()
+    apply_feedback(state, book_id, action)
     logger.info("Feedback: book_id=%s; action=%s", book_id, action)
     return RedirectResponse(return_to, status_code=303)
 
